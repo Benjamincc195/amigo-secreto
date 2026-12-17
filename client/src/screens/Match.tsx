@@ -3,7 +3,7 @@ import { api } from '../api'
 import { listaNombres, money, sumGifts } from '../format'
 import { useSession } from '../session'
 import type { Match as MatchData } from '../types'
-import { BudgetMeter, Button, CoverNote, GiftPhoto, Notice, useTitle } from '../ui'
+import { BudgetMeter, Button, CoverNote, GiftGo, GiftPhoto, Notice, useTitle } from '../ui'
 
 export function Match() {
   useTitle('A quién me tocó · Amigo Secreto')
@@ -67,11 +67,11 @@ export function Match() {
                   </div>
                   {option.gifts.map((gift) => (
                     <div key={gift.id} className="gift">
-                      <GiftPhoto url={gift.imageUrl} />
+                      <GiftPhoto url={gift.imageUrl} limited={gift.limited} />
                       <div className="gift-body">
                         <div className="gift-name">{gift.name}</div>
                         {gift.note ? <div className="gift-note">{gift.note}</div> : null}
-                        {gift.productUrl ? <a className="store" href={gift.productUrl} target="_blank" rel="noreferrer">Ver en la tienda</a> : null}
+                        <GiftGo url={gift.productUrl} />
                       </div>
                       <div className="gift-price">{money(gift.priceCents, data.currency)}</div>
                     </div>

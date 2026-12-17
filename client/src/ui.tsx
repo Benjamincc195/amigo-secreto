@@ -147,19 +147,32 @@ export function CoverNote({
   )
 }
 
-export function GiftPhoto({ url }: { url: string | null }) {
+export function GiftPhoto({ url, limited = false }: { url: string | null; limited?: boolean }) {
   const [broken, setBroken] = useState(false)
   const safe = !broken && url && /^https?:\/\//i.test(url) ? url : ''
-  if (!safe) {
-    return (
-      <div className="photo empty" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6">
-          <rect x="3" y="10" width="18" height="10" rx="1.5" />
-          <path d="M3 14.5h18M12 10v10" />
-          <path d="M12 10c-1.8-3.4-5.2-3.5-5.2-1.3C6.8 10.6 10 10 12 10c1.8-3.4 5.2-3.5 5.2-1.3C17.2 10.6 14 10 12 10z" />
-        </svg>
+  const picture = safe ? (
+    <img className="photo" src={safe} alt="" onError={() => setBroken(true)} />
+  ) : (
+    <div className="photo empty" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.6">
+        <rect x="3" y="10" width="18" height="10" rx="1.5" />
+        <path d="M3 14.5h18M12 10v10" />
+        <path d="M12 10c-1.8-3.4-5.2-3.5-5.2-1.3C6.8 10.6 10 10 12 10c1.8-3.4 5.2-3.5 5.2-1.3C17.2 10.6 14 10 12 10z" />
+      </svg>
+    </div>
+  )
+  return (
+    <div className="photo-block">
+      <div className="photo-frame">
+        {picture}
+        {limited ? <span className="offer-ribbon">Oferta</span> : null}
       </div>
-    )
-  }
-  return <img className="photo" src={safe} alt="" onError={() => setBroken(true)} />
+      {limited ? <p className="offer-caption">Oferta por tiempo limitado. No sé si seguirá a ese precio.</p> : null}
+    </div>
+  )
+}
+
+export function GiftGo({ url }: { url: string | null }) {
+  if (!url) return null
+  return <a className="btn secondary small" href={url} target="_blank" rel="noreferrer">Llévame al regalo</a>
 }

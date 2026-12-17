@@ -5,8 +5,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { db, tx } from './db.mjs'
 import { draw } from './draw.mjs'
-import { CURRENCIES, formatDate, formatMoney, parseMoneyToCents } from './money.mjs'
-import { confirmMail, connectMailbox, deliver, drawMail, inviteMail, joinLink, loginMail, mailFrom, smtpReady } from './mail.mjs'
+import { CURRENCIES, parseMoneyToCents } from './money.mjs'
 import { previewUrl } from './preview.mjs'
 
 function loadEnv() {
@@ -167,9 +166,33 @@ function cleanHttpUrl(value) {
   return url.href
 }
 
+function accountFrom(req) {
+  const token = cookies(req).session
+  if (!token) return null
+  return db.prepare('SELECT * FROM accounts WHERE session_token = ?').get(token) || null
+}
+
+function participantById(id, email) {
+  return db.prepare(`
+    SELECT p.*, e.name AS event_name, e.event_date, e.budget_cents, e.currency,
+           e.message AS event_message, e.drawn_at
+    FROM participants p
+    JOIN events e ON e.id = p.event_id
+    WHERE p.id = ? AND p.email = ?
+  `).get(id, email) || null
+}
+
 function userFrom(req) {
   const token = cookies(req).session
   if (!token) return null
+  const account = accountFrom(req)
+  if (account?.active_participant_id) {
+    const active = participantById(account.active_participant_id, account.email)
+    if (active) {
+      active.pin_hash = account.pin_hash
+      return active
+    }
+  }
   return db.prepare(`
     SELECT p.*, e.name AS event_name, e.event_date, e.budget_cents, e.currency,
            e.message AS event_message, e.drawn_at
@@ -179,9 +202,109 @@ function userFrom(req) {
   `).get(token) || null
 }
 
+function accountEvents(email) {
+  return db.prepare(`
+    SELECT p.id, p.is_organizer, p.confirmed_at, e.name AS event_name, e.event_date, e.drawn_at
+    FROM participants p
+    JOIN events e ON e.id = p.event_id
+    WHERE p.email = ?
+    ORDER BY e.created_at DESC
+  `).all(email).map((row) => ({
+    participantId: row.id,
+    eventName: row.event_name,
+    eventDate: row.event_date,
+    organizer: Boolean(row.is_organizer),
+    drawn: Boolean(row.drawn_at),
+    confirmed: Boolean(row.confirmed_at),
+  }))
+}
+
+function accountPayload(account) {
+  return {
+    name: account.name,
+    email: account.email,
+    events: accountEvents(account.email),
+  }
+}
+
+function startAccount(res, account) {
+  const session = crypto.randomBytes(24).toString('hex')
+  db.prepare('UPDATE accounts SET session_token = ?, active_participant_id = NULL WHERE id = ?').run(session, account.id)
+  setSession(res, session)
+  return accountPayload(db.prepare('SELECT * FROM accounts WHERE id = ?').get(account.id))
+}
+
+function deleteEvent(eventId) {
+  const people = db.prepare('SELECT id FROM participants WHERE event_id = ?').all(eventId)
+  tx(() => {
+    const options = db.prepare('SELECT id FROM options WHERE event_id = ?').all(eventId)
+    for (const option of options) db.prepare('DELETE FROM gifts WHERE option_id = ?').run(option.id)
+    db.prepare('DELETE FROM options WHERE event_id = ?').run(eventId)
+    db.prepare('DELETE FROM assignments WHERE event_id = ?').run(eventId)
+    db.prepare('DELETE FROM exclusions WHERE event_id = ?').run(eventId)
+    db.prepare('DELETE FROM messages WHERE event_id = ?').run(eventId)
+    if (people.length) {
+      const marks = people.map(() => '?').join(', ')
+      db.prepare(`UPDATE accounts SET active_participant_id = NULL WHERE active_participant_id IN (${marks})`).run(...people.map((person) => person.id))
+    }
+    db.prepare('DELETE FROM participants WHERE event_id = ?').run(eventId)
+    db.prepare('DELETE FROM events WHERE id = ?').run(eventId)
+  })
+}
+
+function todayStamp() {
+  const now = new Date()
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${now.getFullYear()}-${month}-${day}`
+}
+
+function purgeExpired() {
+  const expired = db.prepare(`
+    SELECT id FROM events
+    WHERE event_date IS NOT NULL AND event_date != '' AND event_date < ?
+  `).all(todayStamp())
+  for (const event of expired) deleteEvent(event.id)
+}
+
+function personLink(token) {
+  const base = String(process.env.APP_URL || 'http://localhost:5173').replace(/\/$/, '')
+  return `${base}/#/join/${token}`
+}
+
+function leaveExchange(account, participantId) {
+  const person = db.prepare(`
+    SELECT p.*, e.drawn_at
+    FROM participants p
+    JOIN events e ON e.id = p.event_id
+    WHERE p.id = ? AND p.email = ?
+  `).get(participantId, account.email)
+  if (!person) bad(404, 'No estás en ese sorteo.')
+  if (person.drawn_at) bad(409, 'El sorteo ya se hizo. Ya no te puedes retirar.')
+  const others = Number(db.prepare('SELECT COUNT(*) AS n FROM participants WHERE event_id = ? AND id != ?').get(person.event_id, person.id).n)
+  if (person.is_organizer && others > 0) {
+    bad(409, 'Quien organiza no se retira si hay más gente. El grupo sigue contigo.')
+  }
+  tx(() => {
+    const options = db.prepare('SELECT id FROM options WHERE owner_id = ?').all(person.id)
+    for (const option of options) db.prepare('DELETE FROM gifts WHERE option_id = ?').run(option.id)
+    db.prepare('DELETE FROM options WHERE owner_id = ?').run(person.id)
+    db.prepare('DELETE FROM exclusions WHERE a_id = ? OR b_id = ?').run(person.id, person.id)
+    db.prepare('DELETE FROM assignments WHERE giver_id = ? OR receiver_id = ?').run(person.id, person.id)
+    db.prepare('DELETE FROM participants WHERE id = ?').run(person.id)
+    if (person.is_organizer && others === 0) {
+      db.prepare('DELETE FROM messages WHERE event_id = ?').run(person.event_id)
+      db.prepare('DELETE FROM events WHERE id = ?').run(person.event_id)
+    }
+    if (account.active_participant_id === person.id) {
+      db.prepare('UPDATE accounts SET active_participant_id = NULL WHERE id = ?').run(account.id)
+    }
+  })
+}
+
 function requireUser(req) {
   const user = userFrom(req)
-  if (!user) bad(401, 'Entra con tu enlace para continuar.')
+  if (!user) bad(401, 'Entra de nuevo para continuar.')
   return user
 }
 
@@ -203,6 +326,7 @@ function mePayload(row) {
       name: row.name,
       email: row.email,
       organizer: Boolean(row.is_organizer),
+      hasPin: Boolean(row.pin_hash),
     },
     event: {
       id: row.event_id,
@@ -215,6 +339,85 @@ function mePayload(row) {
     },
     group: group.map((item) => ({ name: item.name })),
   }
+}
+
+const pinTries = new Map()
+
+function cleanPin(value) {
+  const pin = String(value ?? '').trim()
+  if (!/^\d{4}$/.test(pin)) bad(400, 'El PIN son 4 números.')
+  return pin
+}
+
+function hashPin(pin) {
+  const salt = crypto.randomBytes(16).toString('hex')
+  const hash = crypto.scryptSync(pin, salt, 32).toString('hex')
+  return `${salt}:${hash}`
+}
+
+function pinMatches(pin, stored) {
+  const [salt, hash] = String(stored || '').split(':')
+  if (!salt || !hash) return false
+  const next = crypto.scryptSync(pin, salt, 32)
+  const prev = Buffer.from(hash, 'hex')
+  if (next.length !== prev.length) return false
+  return crypto.timingSafeEqual(next, prev)
+}
+
+function storedPin(email) {
+  return db.prepare('SELECT pin_hash FROM participants WHERE email = ? AND pin_hash IS NOT NULL LIMIT 1').get(email)?.pin_hash || null
+}
+
+function savePin(email, pin) {
+  const hash = hashPin(pin)
+  const result = db.prepare('UPDATE participants SET pin_hash = ? WHERE email = ? AND pin_hash IS NULL').run(hash, email)
+  if (result.changes > 0) return
+  const current = storedPin(email)
+  if (!current || !pinMatches(pin, current)) bad(409, 'Ese correo ya tiene un PIN. Escríbelo para entrar.')
+}
+
+function assertPinWait(email) {
+  const hit = pinTries.get(email)
+  if (hit?.until > Date.now()) bad(429, 'Demasiados intentos. Espera un momento y prueba otra vez.')
+}
+
+function notePinFail(email) {
+  const hit = pinTries.get(email) || { fails: 0, until: 0 }
+  hit.fails += 1
+  if (hit.fails >= 5) {
+    hit.until = Date.now() + 10 * 60 * 1000
+    hit.fails = 0
+  }
+  pinTries.set(email, hit)
+}
+
+function notePinOk(email) {
+  pinTries.delete(email)
+}
+
+function peopleByEmail(email) {
+  return db.prepare(`
+    SELECT p.id, p.confirmed_at, p.is_organizer, e.name AS event_name, e.drawn_at
+    FROM participants p
+    JOIN events e ON e.id = p.event_id
+    WHERE p.email = ?
+    ORDER BY e.created_at DESC
+  `).all(email)
+}
+
+function openSession(res, personId) {
+  const person = reload(personId)
+  if (!person) bad(404, 'No encontré ese lugar.')
+  if (person.drawn_at && !person.confirmed_at) {
+    bad(409, 'El sorteo ya pasó y esta invitación se quedó afuera.')
+  }
+  const session = crypto.randomBytes(24).toString('hex')
+  const now = new Date().toISOString()
+  const firstConfirm = !person.confirmed_at
+  db.prepare('UPDATE participants SET session_token = ?, confirmed_at = COALESCE(confirmed_at, ?) WHERE id = ?')
+    .run(session, now, person.id)
+  setSession(res, session)
+  return { row: reload(person.id), firstConfirm }
 }
 
 function reload(id) {
@@ -252,6 +455,7 @@ function optionsFor(ownerId) {
       imageUrl: gift.image_url,
       productUrl: gift.product_url,
       note: gift.note || '',
+      limited: Boolean(gift.limited),
       position: gift.position,
     })
   }
@@ -289,24 +493,6 @@ function personByToken(token) {
   `).get(token) || null
 }
 
-async function sendTemplate(row, template) {
-  const event = db.prepare('SELECT * FROM events WHERE id = ?').get(row.event_id)
-  const organizer = db.prepare('SELECT name FROM participants WHERE event_id = ? AND is_organizer = 1').get(row.event_id)
-  const link = joinLink(row.invite_token)
-  const budget = formatMoney(event.budget_cents, event.currency)
-  const date = formatDate(event.event_date)
-  const mail = template({
-    name: row.name,
-    organizer: organizer?.name || 'Quien organiza',
-    event: event.name,
-    budget,
-    date,
-    message: event.message || '',
-    link,
-  })
-  return deliver({ eventId: row.event_id, to: row.email, subject: mail.subject, body: mail.body, link })
-}
-
 function parsePeople(text) {
   const lines = String(text || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean).slice(0, 50)
   return lines.map((line) => {
@@ -335,45 +521,53 @@ function addPerson(eventId, name, email, organizerRow) {
   return { row, organizerName: organizerRow.name }
 }
 
-const loginHits = new Map()
-
 async function handle(req, res) {
   rememberUrl(req)
+  purgeExpired()
   const url = new URL(req.url || '/', 'http://127.0.0.1')
   const path = url.pathname
   let match
 
   if (req.method === 'GET' && path === '/api/health') {
-    return json(res, 200, { mail: smtpReady() })
+    return json(res, 200, { ok: true })
   }
 
   if (req.method === 'GET' && path === '/api/me') {
+    const account = accountFrom(req)
     const user = userFrom(req)
-    return json(res, 200, { me: user ? mePayload(user) : null })
+    return json(res, 200, {
+      me: user ? mePayload(user) : null,
+      account: account ? accountPayload(account) : null,
+    })
   }
 
   if (req.method === 'POST' && path === '/api/logout') {
     const token = cookies(req).session
-    if (token) db.prepare('UPDATE participants SET session_token = NULL WHERE session_token = ?').run(token)
+    if (token) {
+      db.prepare('UPDATE accounts SET session_token = NULL, active_participant_id = NULL WHERE session_token = ?').run(token)
+      db.prepare('UPDATE participants SET session_token = NULL WHERE session_token = ?').run(token)
+    }
     clearSession(res)
     return json(res, 200, { ok: true })
   }
 
   if (req.method === 'POST' && path === '/api/events') {
+    const account = accountFrom(req)
     const body = await readBody(req)
     const name = cleanName(body.name)
-    const organizerName = cleanName(body.organizerName)
-    const email = normEmail(body.organizerEmail)
+    const organizerName = cleanName(body.organizerName) || account?.name || ''
+    const email = account ? account.email : normEmail(body.organizerEmail)
     const message = cleanText(body.message, 280)
     const eventDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.eventDate || '')) ? String(body.eventDate) : null
     if (!name) bad(400, 'Ponle un nombre al intercambio.')
     if (!organizerName) bad(400, 'Escribe tu nombre.')
     if (!validEmail(email)) bad(400, 'Escribe tu correo.')
+    if (!eventDate) bad(400, 'Elige el día del sorteo. Al día siguiente se borra solo.')
     const { currency, budgetCents } = eventBudgetFields(body)
     const eventId = crypto.randomUUID()
     const personId = crypto.randomUUID()
     const invite = crypto.randomBytes(24).toString('hex')
-    const session = crypto.randomBytes(24).toString('hex')
+    const session = account ? null : crypto.randomBytes(24).toString('hex')
     const now = new Date().toISOString()
     tx(() => {
       db.prepare(`
@@ -384,9 +578,14 @@ async function handle(req, res) {
         INSERT INTO participants (id, event_id, name, email, is_organizer, confirmed_at, invite_token, session_token, created_at)
         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)
       `).run(personId, eventId, organizerName, email, now, invite, session, now)
+      if (account) db.prepare('UPDATE accounts SET active_participant_id = ? WHERE id = ?').run(personId, account.id)
     })
-    setSession(res, session)
-    return json(res, 201, { me: mePayload(reload(personId)) })
+    if (!account) setSession(res, session)
+    const freshAccount = account ? db.prepare('SELECT * FROM accounts WHERE id = ?').get(account.id) : null
+    return json(res, 201, {
+      me: mePayload(reload(personId)),
+      account: freshAccount ? accountPayload(freshAccount) : null,
+    })
   }
 
   if (req.method === 'PATCH' && path === '/api/event') {
@@ -397,6 +596,7 @@ async function handle(req, res) {
     if (!name) bad(400, 'Ponle un nombre al intercambio.')
     const message = cleanText(body.message, 280)
     const eventDate = /^\d{4}-\d{2}-\d{2}$/.test(String(body.eventDate || '')) ? String(body.eventDate) : null
+    if (!eventDate) bad(400, 'Elige el día del sorteo. Al día siguiente se borra solo.')
     const { currency, budgetCents } = eventBudgetFields(body)
     db.prepare('UPDATE events SET name = ?, event_date = ?, budget_cents = ?, currency = ?, message = ? WHERE id = ?')
       .run(name, eventDate, budgetCents, currency, message, user.event_id)
@@ -417,11 +617,9 @@ async function handle(req, res) {
     assertOpen(user)
     const body = await readBody(req)
     const { row } = addPerson(user.event_id, cleanName(body.name), normEmail(body.email), user)
-    const sent = await sendTemplate(row, inviteMail)
     return json(res, 201, {
       person: { id: row.id, name: row.name, email: row.email },
-      link: sent.link,
-      mailStatus: sent.status,
+      link: personLink(row.invite_token),
     })
   }
 
@@ -448,18 +646,9 @@ async function handle(req, res) {
         continue
       }
       const { row } = addPerson(user.event_id, item.name, item.email, user)
-      const sent = await sendTemplate(row, inviteMail)
-      added.push({ name: row.name, email: row.email, link: sent.link, mailStatus: sent.status })
+      added.push({ name: row.name, email: row.email, link: personLink(row.invite_token) })
     }
     return json(res, 200, { added, skipped })
-  }
-
-  if ((match = path.match(/^\/api\/people\/([^/]+)\/resend$/)) && req.method === 'POST') {
-    const user = requireOrganizer(req)
-    const person = db.prepare('SELECT * FROM participants WHERE id = ? AND event_id = ?').get(match[1], user.event_id)
-    if (!person) bad(404, 'No encontré a esa persona.')
-    const sent = await sendTemplate(person, person.confirmed_at ? loginMail : inviteMail)
-    return json(res, 200, { mailStatus: sent.status, link: sent.link })
   }
 
   if ((match = path.match(/^\/api\/people\/([^/]+)$/)) && req.method === 'DELETE') {
@@ -514,14 +703,9 @@ async function handle(req, res) {
       GROUP BY o.owner_id
     `).all(user.event_id)
     const ready = new Set(readyRows.filter((row) => Number(row.n) > 0).map((row) => row.owner_id))
-    const mails = db.prepare('SELECT to_email, status FROM messages WHERE event_id = ? ORDER BY created_at DESC').all(user.event_id)
-    const latest = new Map()
-    for (const mail of mails) if (!latest.has(mail.to_email)) latest.set(mail.to_email, mail.status)
     const exclusions = db.prepare('SELECT * FROM exclusions WHERE event_id = ?').all(user.event_id)
     const names = new Map(people.map((person) => [person.id, person.name]))
     return json(res, 200, {
-      mail: smtpReady(),
-      mailFrom: mailFrom(),
       people: people.map((person) => ({
         id: person.id,
         name: person.name,
@@ -529,8 +713,6 @@ async function handle(req, res) {
         organizer: Boolean(person.is_organizer),
         confirmed: Boolean(person.confirmed_at),
         ready: ready.has(person.id),
-        link: joinLink(person.invite_token),
-        mailStatus: latest.get(person.email) || null,
       })),
       exclusions: exclusions.map((item) => ({
         id: item.id,
@@ -542,34 +724,10 @@ async function handle(req, res) {
     })
   }
 
-  if (req.method === 'POST' && path === '/api/mail') {
-    requireOrganizer(req)
-    const body = await readBody(req)
-    const email = normEmail(body.email)
-    if (!validEmail(email)) bad(400, 'Escribe el correo completo.')
-    try {
-      await connectMailbox(email, body.password || body.appPassword)
-    } catch (err) {
-      bad(400, err instanceof Error ? err.message : 'No pude conectar el correo.')
-    }
-    return json(res, 200, { ok: true, mailFrom: email })
-  }
-
-  if (req.method === 'GET' && path === '/api/emails') {
+  if (req.method === 'POST' && path === '/api/event/delete') {
     const user = requireOrganizer(req)
-    const rows = db.prepare('SELECT * FROM messages WHERE event_id = ? ORDER BY created_at DESC LIMIT 100').all(user.event_id)
-    return json(res, 200, {
-      mail: smtpReady(),
-      emails: rows.map((row) => ({
-        id: row.id,
-        to: row.to_email,
-        subject: row.subject,
-        body: row.body,
-        status: row.status,
-        createdAt: row.created_at,
-        link: row.link,
-      })),
-    })
+    deleteEvent(user.event_id)
+    return json(res, 200, { ok: true })
   }
 
   if (req.method === 'POST' && path === '/api/draw') {
@@ -590,7 +748,6 @@ async function handle(req, res) {
       for (const pair of result.pairs) insert.run(user.event_id, pair.giverId, pair.receiverId)
       db.prepare('UPDATE events SET drawn_at = ? WHERE id = ?').run(new Date().toISOString(), user.event_id)
     })
-    for (const person of people) await sendTemplate(person, drawMail)
     return json(res, 200, { drawn: true })
   }
 
@@ -619,32 +776,92 @@ async function handle(req, res) {
     }
     const body = await readBody(req)
     const name = cleanName(body.name) || person.name
-    const session = crypto.randomBytes(24).toString('hex')
     const now = new Date().toISOString()
-    const firstConfirm = !person.confirmed_at
-    db.prepare('UPDATE participants SET name = ?, session_token = ?, confirmed_at = COALESCE(confirmed_at, ?) WHERE id = ?')
-      .run(name, session, now, person.id)
-    setSession(res, session)
-    if (firstConfirm) {
-      const fresh = reload(person.id)
-      await sendTemplate(fresh, confirmMail)
+    const account = accountFrom(req)
+    if (account) {
+      if (account.email !== person.email) bad(403, 'Esta invitación es de otro correo. Sal e inicia sesión con el de la invitación.')
+      db.prepare('UPDATE participants SET name = ?, confirmed_at = COALESCE(confirmed_at, ?) WHERE id = ?').run(name, now, person.id)
+      db.prepare('UPDATE accounts SET active_participant_id = ? WHERE id = ?').run(person.id, account.id)
+    } else {
+      const session = crypto.randomBytes(24).toString('hex')
+      db.prepare('UPDATE participants SET name = ?, session_token = ?, confirmed_at = COALESCE(confirmed_at, ?) WHERE id = ?')
+        .run(name, session, now, person.id)
+      setSession(res, session)
     }
-    return json(res, 200, { me: mePayload(reload(person.id)) })
+    const freshAccount = account ? db.prepare('SELECT * FROM accounts WHERE id = ?').get(account.id) : null
+    return json(res, 200, {
+      me: mePayload(reload(person.id)),
+      account: freshAccount ? accountPayload(freshAccount) : null,
+    })
   }
 
-  if (req.method === 'POST' && path === '/api/login') {
+  if (req.method === 'POST' && path === '/api/auth/register') {
     const body = await readBody(req)
     const email = normEmail(body.email)
-    const now = Date.now()
-    if (loginHits.get(email) && now - loginHits.get(email) < 30_000) {
-      return json(res, 200, { ok: true })
+    const name = cleanName(body.name)
+    if (!name) bad(400, 'Escribe tu nombre.')
+    if (!validEmail(email)) bad(400, 'Escribe un correo válido.')
+    if (db.prepare('SELECT id FROM accounts WHERE email = ?').get(email)) {
+      bad(409, 'Ese correo ya tiene cuenta. Inicia sesión.')
     }
-    loginHits.set(email, now)
-    if (validEmail(email) && smtpReady()) {
-      const people = db.prepare('SELECT * FROM participants WHERE email = ?').all(email)
-      for (const person of people) await sendTemplate(person, loginMail)
+    const pin = cleanPin(body.pin)
+    const id = crypto.randomUUID()
+    db.prepare(`
+      INSERT INTO accounts (id, email, name, pin_hash, session_token, active_participant_id, created_at)
+      VALUES (?, ?, ?, ?, NULL, NULL, ?)
+    `).run(id, email, name, hashPin(pin), new Date().toISOString())
+    const account = startAccount(res, { id })
+    return json(res, 201, { account })
+  }
+
+  if (req.method === 'POST' && path === '/api/auth/enter') {
+    const body = await readBody(req)
+    const email = normEmail(body.email)
+    if (!validEmail(email)) bad(400, 'Escribe tu correo.')
+    const account = db.prepare('SELECT * FROM accounts WHERE email = ?').get(email)
+    if (!account) {
+      if (peopleByEmail(email).length) bad(404, 'Ese correo está en un sorteo. Regístrate con él para verlo.')
+      bad(404, 'No hay una cuenta con ese correo. Regístrate.')
     }
-    return json(res, 200, { ok: true })
+    assertPinWait(email)
+    const pin = cleanPin(body.pin)
+    if (!pinMatches(pin, account.pin_hash)) {
+      notePinFail(email)
+      bad(401, 'Ese PIN no es el tuyo.')
+    }
+    notePinOk(email)
+    return json(res, 200, { account: startAccount(res, account) })
+  }
+
+  if (req.method === 'POST' && path === '/api/account/open') {
+    const account = accountFrom(req)
+    if (!account) bad(401, 'Inicia sesión para continuar.')
+    const body = await readBody(req)
+    const person = participantById(body.participantId, account.email)
+    if (!person) bad(404, 'Ese sorteo no es de tu correo.')
+    if (person.drawn_at && !person.confirmed_at) bad(409, 'El sorteo ya pasó y esta invitación se quedó afuera.')
+    const now = new Date().toISOString()
+    db.prepare('UPDATE participants SET confirmed_at = COALESCE(confirmed_at, ?) WHERE id = ?').run(now, person.id)
+    db.prepare('UPDATE accounts SET active_participant_id = ? WHERE id = ?').run(person.id, account.id)
+    const fresh = db.prepare('SELECT * FROM accounts WHERE id = ?').get(account.id)
+    return json(res, 200, { me: mePayload(reload(person.id)), account: accountPayload(fresh) })
+  }
+
+  if (req.method === 'POST' && path === '/api/account/close') {
+    const account = accountFrom(req)
+    if (!account) bad(401, 'Inicia sesión para continuar.')
+    db.prepare('UPDATE accounts SET active_participant_id = NULL WHERE id = ?').run(account.id)
+    const fresh = db.prepare('SELECT * FROM accounts WHERE id = ?').get(account.id)
+    return json(res, 200, { account: accountPayload(fresh) })
+  }
+
+  if (req.method === 'POST' && path === '/api/account/leave') {
+    const account = accountFrom(req)
+    if (!account) bad(401, 'Inicia sesión para continuar.')
+    const body = await readBody(req)
+    leaveExchange(account, body.participantId)
+    const fresh = db.prepare('SELECT * FROM accounts WHERE id = ?').get(account.id)
+    return json(res, 200, { account: accountPayload(fresh) })
   }
 
   if (req.method === 'GET' && path === '/api/wishlist') {
@@ -699,11 +916,12 @@ async function handle(req, res) {
     const note = cleanText(body.note, 240)
     const imageUrl = cleanHttpUrl(body.imageUrl)
     const productUrl = cleanHttpUrl(body.productUrl)
+    const limited = body.limited ? 1 : 0
     const position = Number(db.prepare('SELECT COALESCE(MAX(position), 0) AS n FROM gifts WHERE option_id = ?').get(option.id).n) + 1
     db.prepare(`
-      INSERT INTO gifts (id, option_id, position, name, price_cents, image_url, product_url, note)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(crypto.randomUUID(), option.id, position, name, priceCents, imageUrl, productUrl, note)
+      INSERT INTO gifts (id, option_id, position, name, price_cents, image_url, product_url, note, limited)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(crypto.randomUUID(), option.id, position, name, priceCents, imageUrl, productUrl, note, limited)
     return json(res, 201, wishlistPayload(user.event_id, user.id))
   }
 
@@ -720,8 +938,9 @@ async function handle(req, res) {
     if (!name) bad(400, 'Escribe el nombre del regalo.')
     const priceCents = parseMoneyToCents(body.price)
     if (priceCents == null) bad(400, 'Escribe el precio para poder sumarlo.')
-    db.prepare('UPDATE gifts SET name = ?, price_cents = ?, note = ?, image_url = ?, product_url = ? WHERE id = ?')
-      .run(name, priceCents, cleanText(body.note, 240), cleanHttpUrl(body.imageUrl), cleanHttpUrl(body.productUrl), gift.id)
+    const limited = body.limited == null ? gift.limited : body.limited ? 1 : 0
+    db.prepare('UPDATE gifts SET name = ?, price_cents = ?, note = ?, image_url = ?, product_url = ?, limited = ? WHERE id = ?')
+      .run(name, priceCents, cleanText(body.note, 240), cleanHttpUrl(body.imageUrl), cleanHttpUrl(body.productUrl), limited, gift.id)
     return json(res, 200, wishlistPayload(user.event_id, user.id))
   }
 

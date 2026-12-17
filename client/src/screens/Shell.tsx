@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { api } from '../api'
 import { useSession } from '../session'
 import { Button } from '../ui'
 
@@ -8,7 +9,7 @@ const LINKS = [
 ] as const
 
 export function Shell({ page, children }: { page: 'regalos' | 'persona' | 'organizar'; children: ReactNode }) {
-  const { me, logout } = useSession()
+  const { me, account, refresh, logout } = useSession()
   const links = me.person.organizer
     ? [...LINKS, { id: 'organizar' as const, href: '#/app/organizar', label: 'Organizar', short: 'Organizar' }]
     : [...LINKS]
@@ -32,6 +33,20 @@ export function Shell({ page, children }: { page: 'regalos' | 'persona' | 'organ
         </nav>
         <div className="who">
           <span>{me.person.name}</span>
+          {account ? (
+            <button
+              type="button"
+              className="btn quiet small"
+              onClick={async () => {
+                await api('/api/account/close', { method: 'POST' })
+                await refresh()
+                window.location.hash = '#/cuenta'
+              }}
+            >
+              Mis sorteos
+            </button>
+          ) : null}
+          {account ? <a className="btn quiet small" href="#/cuenta/ajustes">Configuración</a> : null}
           <Button type="button" kind="quiet" small onClick={() => logout()}>Salir</Button>
         </div>
       </header>

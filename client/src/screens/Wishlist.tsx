@@ -4,7 +4,7 @@ import { api } from '../api'
 import { centsToInput, money, parseMoneyToCents, sumGifts } from '../format'
 import { useSession } from '../session'
 import type { Gift, GiftOption, Preview, Wishlist as WishlistData } from '../types'
-import { BudgetMeter, Button, CoverNote, Field, GiftPhoto, Notice, useTitle } from '../ui'
+import { BudgetMeter, Button, CoverNote, Field, GiftGo, GiftPhoto, Notice, useTitle } from '../ui'
 
 type Draft = {
   name: string
@@ -12,9 +12,10 @@ type Draft = {
   note: string
   imageUrl: string
   productUrl: string
+  limited: boolean
 }
 
-const emptyDraft = (url = ''): Draft => ({ name: '', price: '', note: '', imageUrl: '', productUrl: url })
+const emptyDraft = (url = ''): Draft => ({ name: '', price: '', note: '', imageUrl: '', productUrl: url, limited: false })
 
 export function Wishlist() {
   useTitle('Mis regalos · Amigo Secreto')
@@ -25,7 +26,7 @@ export function Wishlist() {
   const [composer, setComposer] = useState<{ optionId: string; mode: 'link' | 'manual'; url: string; draft: Draft; note: string } | null>(null)
   const [reading, setReading] = useState(false)
   const [confirmId, setConfirmId] = useState<string | null>(null)
-  const [edit, setEdit] = useState<{ gift: Gift; name: string; price: string; note: string } | null>(null)
+  const [edit, setEdit] = useState<{ gift: Gift; name: string; price: string; note: string; limited: boolean } | null>(null)
   const [titles, setTitles] = useState<Record<string, { title: string; note: string }>>({})
   const [myName, setMyName] = useState(me.person.name)
   const [renaming, setRenaming] = useState(false)
@@ -102,6 +103,7 @@ export function Wishlist() {
           note: '',
           imageUrl: result.imageUrl || '',
           productUrl: result.productUrl || composer.url,
+          limited: false,
         },
         note: result.warning || result.error || (result.source ? `Lo leímos de ${result.source}. Míralo antes de sumarlo.` : ''),
       })
@@ -129,6 +131,7 @@ export function Wishlist() {
           note: draft.note,
           imageUrl: draft.imageUrl,
           productUrl: draft.productUrl || composer.url,
+          limited: draft.limited,
         }),
       })
       setData(next)
@@ -155,6 +158,7 @@ export function Wishlist() {
           note: edit.note,
           imageUrl: edit.gift.imageUrl,
           productUrl: edit.gift.productUrl,
+          limited: edit.limited,
         }),
       }))
       setEdit(null)
@@ -278,13 +282,17 @@ export function Wishlist() {
 
             {option.gifts.map((gift) => (
               <div key={gift.id} className="gift">
-                <GiftPhoto url={gift.imageUrl} />
+                <GiftPhoto url={gift.imageUrl} limited={gift.limited} />
                 <div className="gift-body">
                   {edit?.gift.id === gift.id ? (
                     <form className="stack" onSubmit={saveGift}>
                       <input aria-label="Nombre" value={edit.name} onChange={(event) => setEdit({ ...edit, name: event.target.value })} />
                       <input aria-label="Precio" inputMode="decimal" value={edit.price} onChange={(event) => setEdit({ ...edit, price: event.target.value })} />
                       <input aria-label="Detalle" placeholder="Talla, color u otro detalle" value={edit.note} onChange={(event) => setEdit({ ...edit, note: event.target.value })} />
+                      <label className="check">
+                        <input type="checkbox" checked={edit.limited} onChange={(event) => setEdit({ ...edit, limited: event.target.checked })} />
+                        <span>Avisar en la foto: oferta por tiempo limitado. No sé si seguirá a ese precio.</span>
+                      </label>
                       <div className="actions">
                         <Button type="submit" small disabled={saving}>Guardar</Button>
                         <Button type="button" kind="quiet" small onClick={() => setEdit(null)}>Cancelar</Button>
@@ -294,14 +302,14 @@ export function Wishlist() {
                     <>
                       <div className="gift-name">{gift.name}</div>
                       {gift.note ? <div className="gift-note">{gift.note}</div> : null}
-                      {gift.productUrl ? <a className="store" href={gift.productUrl} target="_blank" rel="noreferrer">Ver en la tienda</a> : null}
+                      <GiftGo url={gift.productUrl} />
                     </>
                   )}
                 </div>
                 {edit?.gift.id === gift.id ? null : (
                   <div className="gift-side">
                     <div className="gift-price">{money(gift.priceCents, data.currency)}</div>
-                    <Button type="button" kind="quiet" small onClick={() => setEdit({ gift, name: gift.name, price: centsToInput(gift.priceCents), note: gift.note })}>Corregir</Button>
+                    <Button type="button" kind="quiet" small onClick={() => setEdit({ gift, name: gift.name, price: centsToInput(gift.priceCents), note: gift.note, limited: gift.limited })}>Corregir</Button>
                     <Button type="button" kind="danger" small onClick={() => removeGift(gift.id)} disabled={saving}>Quitar</Button>
                   </div>
                 )}
@@ -333,7 +341,7 @@ export function Wishlist() {
                   </Field>
                 ) : (
                   <>
-                    {open.draft.imageUrl ? <GiftPhoto url={open.draft.imageUrl} /> : null}
+                    {open.draft.imageUrl || open.draft.limited ? <GiftPhoto url={open.draft.imageUrl || null} limited={open.draft.limited} /> : null}
                     <Field label="Nombre del regalo">
                       <input value={open.draft.name} onChange={(event) => setComposer({ ...open, draft: { ...open.draft, name: event.target.value } })} autoFocus />
                     </Field>
@@ -343,6 +351,14 @@ export function Wishlist() {
                     <Field label="Detalle" hint="Opcional. Talla, color, modelo.">
                       <input value={open.draft.note} maxLength={240} onChange={(event) => setComposer({ ...open, draft: { ...open.draft, note: event.target.value } })} />
                     </Field>
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={open.draft.limited}
+                        onChange={(event) => setComposer({ ...open, draft: { ...open.draft, limited: event.target.checked } })}
+                      />
+                      <span>Avisar en la foto: oferta por tiempo limitado. No sé si seguirá a ese precio.</span>
+                    </label>
                   </>
                 )}
                 {open.note ? <p className="field-hint">{open.note}</p> : null}

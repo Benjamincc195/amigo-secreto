@@ -1,33 +1,38 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../api'
 import { Brand, Button, Field, Notice, useTitle } from '../ui'
 
-export function Enter() {
-  useTitle('Entrar · Amigo Secreto')
-  const [mail, setMail] = useState<boolean | null>(null)
-  const [email, setEmail] = useState('')
-  const [sent, setSent] = useState(false)
+function digits(value: string) {
+  return value.replace(/\D/g, '').slice(0, 4)
+}
+
+function correoFromHash() {
+  const query = (window.location.hash.split('?')[1] || '')
+  return new URLSearchParams(query).get('correo') || ''
+}
+
+export function Enter({ onIn }: { onIn: () => Promise<void> }) {
+  useTitle('Inicia sesión · Amigo Secreto')
+  const [email, setEmail] = useState(correoFromHash)
+  const [pin, setPin] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-
-  useEffect(() => {
-    api<{ mail: boolean }>('/api/health').then((data) => setMail(data.mail)).catch(() => setMail(false))
-  }, [])
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     setBusy(true)
     setError('')
     try {
-      await api('/api/login', { method: 'POST', body: JSON.stringify({ email }) })
-      setSent(true)
+      await api('/api/auth/enter', { method: 'POST', body: JSON.stringify({ email, pin }) })
+      await onIn()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo enviar.')
-    } finally {
+      setError(err instanceof Error ? err.message : 'No se pudo entrar.')
       setBusy(false)
     }
   }
+
+  const registro = `#/registro${email.includes('@') ? `?correo=${encodeURIComponent(email)}` : ''}`
 
   return (
     <div className="narrow">
@@ -36,27 +41,21 @@ export function Enter() {
         <a className="btn quiet small" href="#/">Volver</a>
       </header>
       <main className="card form-card">
-        <h1 className="page">Ya tengo invitación</h1>
-        {mail === null ? <p>Un momento…</p> : null}
-        {mail === false ? (
-          <p className="lede">
-            Pídele el enlace a quien organiza y ábrelo. Con eso confirmas y entras a dejar tus regalos.
-            El correo automático todavía no está conectado.
-          </p>
-        ) : null}
-        {mail && !sent ? (
-          <form className="stack" onSubmit={submit} noValidate>
-            <p className="lede">Escribe el correo con el que te invitaron. Si estás en el grupo, te llega un enlace nuevo.</p>
-            {error ? <Notice tone="bad">{error}</Notice> : null}
-            <Field label="Tu correo">
-              <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" />
-            </Field>
-            <Button type="submit" disabled={busy}>{busy ? 'Enviando…' : 'Enviarme el enlace'}</Button>
-          </form>
-        ) : null}
-        {sent ? (
-          <Notice tone="ok">Si ese correo está en algún intercambio, le llega un enlace. Mira también el spam. El correo no dice a quién te tocó.</Notice>
-        ) : null}
+        <h1 className="page">Inicia sesión</h1>
+        <p className="lede">Tu correo y tu PIN. Con el correo vemos si ya estás en un sorteo, si organizas, o si toca crear uno.</p>
+        {error ? <Notice tone="bad">{error}</Notice> : null}
+        <form className="stack" onSubmit={submit} noValidate>
+          <Field label="Tu correo">
+            <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" required />
+          </Field>
+          <Field label="PIN">
+            <input value={pin} onChange={(event) => setPin(digits(event.target.value))} inputMode="numeric" autoComplete="off" maxLength={4} placeholder="••••" />
+          </Field>
+          <Button type="submit" disabled={busy || !email.includes('@') || pin.length !== 4}>
+            {busy ? 'Entrando…' : 'Inicia sesión'}
+          </Button>
+        </form>
+        <p className="field-hint">¿Primera vez? <a href={registro}>Regístrate</a></p>
       </main>
     </div>
   )

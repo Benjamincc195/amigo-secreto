@@ -19,8 +19,8 @@ export function Home() {
             En el sorteo, solo tú ves a quién te tocó.
           </p>
           <div className="hero-actions">
-            <a className="btn primary" href="#/nuevo">Armar el intercambio</a>
-            <a className="btn secondary" href="#/entrar">Ya tengo invitación</a>
+            <a className="btn primary" href="#/entrar">Inicia sesión</a>
+            <a className="btn secondary" href="#/registro">Regístrate</a>
           </div>
         </div>
         <aside className="example" aria-label="Ejemplo de cómo se suman los regalos">
@@ -52,10 +52,17 @@ export function Home() {
               <h3>Opción 2 · por si acaso</h3>
             </div>
             <div className="gift">
-              <div className="photo empty" aria-hidden="true" />
+              <div className="photo-block">
+                <div className="photo-frame">
+                  <div className="photo empty" aria-hidden="true" />
+                  <span className="offer-ribbon">Oferta</span>
+                </div>
+                <p className="offer-caption">Oferta por tiempo limitado. No sé si seguirá a ese precio.</p>
+              </div>
               <div className="gift-body">
                 <div className="gift-name">Reloj</div>
                 <div className="gift-price">{money(26000, 'PEN')}</div>
+                <a className="btn secondary small" href="#/entrar">Llévame al regalo</a>
               </div>
             </div>
             <BudgetMeter sumCents={26000} budgetCents={BUDGET} currency="PEN" />
@@ -68,7 +75,7 @@ export function Home() {
         <article>
           <span className="option-no">1</span>
           <strong>Invitas a los tuyos</strong>
-          <p>Nombre y correo. Les llega un enlace para sumarse a la Navidad.</p>
+          <p>Nombre y correo. Cuando inicien sesión, el sorteo aparece aquí.</p>
         </article>
         <article>
           <span className="option-no">2</span>

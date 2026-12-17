@@ -2,16 +2,17 @@ import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../api'
 import { CURRENCIES, money, parseMoneyToCents } from '../format'
+import type { Account } from '../types'
 import { Brand, Button, Field, Notice, useTitle } from '../ui'
 
-export function Create({ onIn }: { onIn: () => Promise<void> }) {
+export function Create({ account, onIn }: { account: Account; onIn: () => Promise<void> }) {
   useTitle('Nuevo intercambio · Amigo Secreto')
   const [name, setName] = useState('')
   const [date, setDate] = useState('')
   const [budget, setBudget] = useState('250')
   const [currency, setCurrency] = useState('PEN')
-  const [organizerName, setOrganizerName] = useState('')
-  const [email, setEmail] = useState('')
+  const [organizerName, setOrganizerName] = useState(account.name)
+  const [email] = useState(account.email)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -20,8 +21,8 @@ export function Create({ onIn }: { onIn: () => Promise<void> }) {
   async function submit(event: FormEvent) {
     event.preventDefault()
     setError('')
-    if (!name.trim() || !organizerName.trim() || !email.trim()) {
-      setError('Falta el nombre del intercambio, tu nombre o tu correo.')
+    if (!name.trim() || !organizerName.trim() || !email.trim() || !date) {
+      setError('Falta el nombre, tu nombre o el día del sorteo.')
       return
     }
     if (cents == null || cents <= 0) {
@@ -53,7 +54,7 @@ export function Create({ onIn }: { onIn: () => Promise<void> }) {
     <div className="narrow">
       <header className="top">
         <Brand />
-        <a className="btn quiet small" href="#/">Volver</a>
+        <a className="btn quiet small" href="#/cuenta">Volver</a>
       </header>
       <main className="card form-card">
         <p className="eyebrow">Paso 1</p>
@@ -76,15 +77,15 @@ export function Create({ onIn }: { onIn: () => Promise<void> }) {
               </select>
             </Field>
           </div>
-          <Field label="Fecha de la entrega" hint="Opcional. El día en que se abren los regalos.">
-            <input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
+          <Field label="Día del sorteo" hint="Al día siguiente, este sorteo se borra solo.">
+            <input type="date" value={date} onChange={(event) => setDate(event.target.value)} required />
           </Field>
           <div className="row-2">
             <Field label="Tu nombre">
               <input value={organizerName} onChange={(event) => setOrganizerName(event.target.value)} autoComplete="name" maxLength={80} />
             </Field>
-            <Field label="Tu correo">
-              <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="email" />
+            <Field label="Tu correo" hint="El de tu cuenta. Así el sorteo queda a tu nombre.">
+              <input type="email" value={email} readOnly />
             </Field>
           </div>
           <Field label="Nota para el grupo" hint="Opcional. Un saludo que verán al aceptar.">

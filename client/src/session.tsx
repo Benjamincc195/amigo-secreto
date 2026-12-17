@@ -1,8 +1,9 @@
 import { createContext, useContext } from 'react'
-import type { Me } from './types'
+import type { Account, Me } from './types'
 
 export type SessionValue = {
   me: Me
+  account: Account | null
   refresh: () => Promise<void>
   logout: () => Promise<void>
 }

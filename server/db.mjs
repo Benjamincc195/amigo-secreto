@@ -13,6 +13,16 @@ db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
 
+  CREATE TABLE IF NOT EXISTS accounts (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    pin_hash TEXT NOT NULL,
+    session_token TEXT,
+    active_participant_id TEXT,
+    created_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -68,7 +78,8 @@ db.exec(`
     price_cents INTEGER NOT NULL,
     image_url TEXT,
     product_url TEXT,
-    note TEXT NOT NULL DEFAULT ''
+    note TEXT NOT NULL DEFAULT '',
+    limited INTEGER NOT NULL DEFAULT 0
   );
 
   CREATE TABLE IF NOT EXISTS messages (
@@ -83,11 +94,22 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 
+  CREATE INDEX IF NOT EXISTS idx_accounts_session ON accounts(session_token);
   CREATE INDEX IF NOT EXISTS idx_participants_event ON participants(event_id);
   CREATE INDEX IF NOT EXISTS idx_participants_session ON participants(session_token);
   CREATE INDEX IF NOT EXISTS idx_options_owner ON options(owner_id);
   CREATE INDEX IF NOT EXISTS idx_gifts_option ON gifts(option_id);
 `)
+
+const participantColumns = db.prepare('PRAGMA table_info(participants)').all()
+if (!participantColumns.some((column) => column.name === 'pin_hash')) {
+  db.exec('ALTER TABLE participants ADD COLUMN pin_hash TEXT')
+}
+
+const giftColumns = db.prepare('PRAGMA table_info(gifts)').all()
+if (!giftColumns.some((column) => column.name === 'limited')) {
+  db.exec('ALTER TABLE gifts ADD COLUMN limited INTEGER NOT NULL DEFAULT 0')
+}
 
 export function tx(work) {
   db.exec('BEGIN')

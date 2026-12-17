@@ -58,6 +58,7 @@ const created = await call('/api/events', {
     name: 'Prueba de privacidad',
     budget: '250',
     currency: 'USD',
+    eventDate: '2099-12-24',
     organizerName: 'Ben',
     organizerEmail: 'ben-prueba@example.com',
   },

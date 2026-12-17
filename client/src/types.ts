@@ -1,5 +1,20 @@
+export type AccountEvent = {
+  participantId: string
+  eventName: string
+  eventDate: string | null
+  organizer: boolean
+  drawn: boolean
+  confirmed: boolean
+}
+
+export type Account = {
+  name: string
+  email: string
+  events: AccountEvent[]
+}
+
 export type Me = {
-  person: { id: string; name: string; email: string; organizer: boolean }
+  person: { id: string; name: string; email: string; organizer: boolean; hasPin: boolean }
   event: {
     id: string
     name: string
@@ -19,6 +34,7 @@ export type Gift = {
   imageUrl: string | null
   productUrl: string | null
   note: string
+  limited: boolean
   position: number
 }
 
@@ -52,13 +68,9 @@ export type DashboardPerson = {
   organizer: boolean
   confirmed: boolean
   ready: boolean
-  link: string
-  mailStatus: 'sent' | 'link' | 'failed' | null
 }
 
 export type Dashboard = {
-  mail: boolean
-  mailFrom: string | null
   people: DashboardPerson[]
   exclusions: { id: string; aId: string; bId: string; aName: string; bName: string }[]
 }
